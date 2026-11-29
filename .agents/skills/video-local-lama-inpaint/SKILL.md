@@ -44,6 +44,31 @@ Pixels hidden by an overlay are inferred by the model and are not recovery of th
 
 For runtime discovery, model loading, mask construction, and media-preservation details, read [references/runtime-and-masking.md](references/runtime-and-masking.md). For a deterministic original-versus-repaired comparison render, use [scripts/make_comparison.py](scripts/make_comparison.py).
 
+## Runnable scripts
+
+Two scripts implement this workflow; prefer them over rewriting the pipeline by hand. Both are stdlib + numpy/opencv/scipy/torch.
+
+```bash
+S=.agents/skills/video-local-lama-inpaint/scripts
+
+# 1. derive a static mask from a rectangle and the frames where the overlay exists
+python3 $S/build_overlay_mask.py --source in.mp4 \
+    --box 9,10,126,58 --frames 1-60 --out /tmp/mask_tl.png
+
+# 2. repair and re-encode (audio copied, timing preserved)
+python3 $S/lama_remove_overlay.py --source in.mp4 \
+    --output out_局部修复.mp4 --mask /tmp/mask_tl.png:1-60
+```
+
+`--box` takes `x,y,w,h` in source pixels. Pass `--mask` once per overlay, each with its own frame window, so one run can clean several badges with different lifetimes. Useful knobs: `--pad` (context around each mask, default 40), `--detail-sigma`, `--detail-gain`, `--crf`.
+
+Mask notes learned the hard way:
+
+- Overlays are often only a few levels away from the background. Confirm a candidate region with a high-pass or contrast stretch before assuming an invisible watermark is absent.
+- If the mask edge runs over a scene edge (a sofa top, a garment seam, a hairline), pull the mask back off that edge. LaMa will otherwise straighten the edge into a false bright band.
+- A mask that is too tight leaves a faint ghost of the glyph in the smoothed fill; grow it by 2-4 px rather than trusting the raw difference.
+
+
 ## Invocation examples
 
 With an attached video and optional reference screenshot:
