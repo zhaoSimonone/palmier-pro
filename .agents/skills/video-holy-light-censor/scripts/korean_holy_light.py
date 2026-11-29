@@ -16,7 +16,9 @@ WIDE_STRENGTH = 0.90
 ANGLE = 17.0
 INK = (228, 122, 156, 240)
 INK_SOFT = (232, 145, 172, 205)
-PAD_FRACTION = 0.21
+PAD_FRACTION_X = 0.45
+PAD_FRACTION_Y = 0.60
+MIN_PAD = 24
 
 FONT_GLOBS = (
     "/System/Library/AssetsV2/**/NanumScript.ttc",
@@ -84,11 +86,15 @@ def build_korean_holy_light(rx: float, ry: float, strength: float, text: str,
     if not 0.0 < strength <= 1.0:
         raise ValueError("holy light strength must be in (0, 1]")
 
-    pad = max(24, int(PAD_FRACTION * rx))
     if lobes is not None:
         rx = max(rx, max(abs(dx) + 1.3 * lrx for dx, dy, lrx, lry in lobes))
         ry = max(ry, max(abs(dy) + 1.3 * lry for dx, dy, lrx, lry in lobes))
-    width, height = int(2 * rx + 2 * pad), int(2 * ry + 2 * pad)
+    # The lobes' vertical sigma reaches past the light axes, so the canvas has
+    # to extend beyond them and the tail has to decay before it meets the cut;
+    # otherwise the cut composites as a faint rectangle over the garment.
+    pad_x = max(MIN_PAD, int(PAD_FRACTION_X * rx))
+    pad_y = max(MIN_PAD, int(PAD_FRACTION_Y * ry))
+    width, height = int(2 * rx + 2 * pad_x), int(2 * ry + 2 * pad_y)
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     cx, cy = width / 2.0, height / 2.0
     presets = COMPACT_LOBES if compact else WIDE_LOBES
@@ -101,8 +107,11 @@ def build_korean_holy_light(rx: float, ry: float, strength: float, text: str,
             t = np.clip((1.32 - d) / 0.85, 0.0, 1.0)
             contribution = strength * (t * t * (3 - 2 * t))
             alpha = 1.0 - (1.0 - alpha) * (1.0 - np.clip(contribution, 0.0, 1.0))
-        # Keep the garment between the two lobes readable.
-        alpha *= (1.0 - 0.32 * np.exp(-((xx - cx) / (rx * 0.16)) ** 2))
+        if len(lobes) > 1:
+            # Keep the garment between two lobes readable. A single lobe has
+            # nothing between it, so darkening its centre would leave the very
+            # spot the caller marked as the target only partly covered.
+            alpha *= (1.0 - 0.32 * np.exp(-((xx - cx) / (rx * 0.16)) ** 2))
         halo = 0.06 * np.exp(-2.0 * (((xx - cx) / (rx * 0.5)) ** 2 +
                                      ((yy - cy) / (ry * 0.55)) ** 2))
     else:
@@ -127,6 +136,13 @@ def build_korean_holy_light(rx: float, ry: float, strength: float, text: str,
             d2w = ((xx - cx) / (rx * 1.22)) ** 2 + ((yy - cy) / (ry * 1.40)) ** 2
             halo = 0.20 * np.exp(-1.9 * d2w)
     alpha = np.clip(1.0 - (1.0 - alpha) * (1.0 - halo), 0.0, 0.94).astype(np.float32)
+    # Cosine taper from the light axes out to the canvas edge, so the glow
+    # skirt reaches zero before the cut and no rectangle seam survives.
+    win_x = np.clip((np.abs(xx - cx) - rx) / pad_x, 0.0, 1.0)
+    win_y = np.clip((np.abs(yy - cy) - ry) / pad_y, 0.0, 1.0)
+    alpha *= (0.5 * (1.0 + np.cos(np.pi * win_x)) *
+              0.5 * (1.0 + np.cos(np.pi * win_y)))
+    alpha = alpha.astype(np.float32)
     if lobes is not None:
         alpha = cv2.GaussianBlur(alpha, (0, 0), 15.0).astype(np.float32)
 
@@ -138,36 +154,46 @@ def build_korean_holy_light(rx: float, ry: float, strength: float, text: str,
         font = resolve_korean_font()
     if text and font is None:
         raise ValueError("Korean lettering needs NanumScript.ttc or AppleSDGothicNeo.ttc")
+    # Decoration anchors follow the light axes rather than the canvas, so a
+    # change of padding never rescales or shifts the lettering.
+    glyph = 2 * ry + 2 * MIN_PAD
+
+    def ax(f: float) -> float:
+        return cx + (2 * f - 1) * rx
+
+    def ay(f: float) -> float:
+        return cy + (2 * f - 1) * ry
+
     if text:
-        big = ImageFont.truetype(font[0], max(12, int(height * 0.205)), index=font[1])
+        big = ImageFont.truetype(font[0], max(12, int(glyph * 0.205)), index=font[1])
         bbox = draw_letters.textbbox((0, 0), text, font=big)
         tw = bbox[2] - bbox[0]
-        draw_letters.text(((width - tw) / 2 - bbox[0], height * 0.40 - bbox[1]),
+        draw_letters.text((cx - tw / 2 - bbox[0], ay(0.40) - bbox[1]),
                           text, font=big, fill=INK)
     if font is not None:
-        small = ImageFont.truetype(font[0], max(10, int(height * 0.105)), index=font[1])
-        draw.text((width * 0.735, height * 0.235), "”", font=small, fill=INK)
-        draw.text((width * 0.185, height * 0.245), "“", font=small, fill=INK_SOFT)
-        draw.text((width * 0.660, height * 0.635), "!!", font=small, fill=INK)
-        draw.text((width * 0.150, height * 0.690), "!", font=small, fill=INK_SOFT)
+        small = ImageFont.truetype(font[0], max(10, int(glyph * 0.105)), index=font[1])
+        draw.text((ax(0.735), ay(0.235)), "”", font=small, fill=INK)
+        draw.text((ax(0.185), ay(0.245)), "“", font=small, fill=INK_SOFT)
+        draw.text((ax(0.660), ay(0.635)), "!!", font=small, fill=INK)
+        draw.text((ax(0.150), ay(0.690)), "!", font=small, fill=INK_SOFT)
 
     for i in range(9):
         t = i / 8
-        px = width * (0.155 + 0.40 * t)
-        py = height * (0.755 - 0.075 * math.sin(t * math.pi))
-        draw.line((px, py, px + width * 0.026, py - height * 0.010),
-                  fill=INK_SOFT, width=max(2, int(height * 0.010)))
+        px = ax(0.155 + 0.40 * t)
+        py = ay(0.755 - 0.075 * math.sin(t * math.pi))
+        draw.line((px, py, px + rx * 0.052, py - ry * 0.020),
+                  fill=INK_SOFT, width=max(2, int(glyph * 0.010)))
     for fx, fy, r in ((0.245, 0.615, 0.013), (0.795, 0.505, 0.011),
                       (0.300, 0.300, 0.009), (0.625, 0.745, 0.010)):
-        radius = height * r
-        draw.ellipse((width * fx - radius, height * fy - radius,
-                      width * fx + radius, height * fy + radius), fill=INK_SOFT)
-    heart(draw, width * 0.825, height * 0.665, height * 0.030, INK)
-    heart(draw, width * 0.105, height * 0.505, height * 0.022, INK_SOFT)
+        radius = glyph * r
+        draw.ellipse((ax(fx) - radius, ay(fy) - radius,
+                      ax(fx) + radius, ay(fy) + radius), fill=INK_SOFT)
+    heart(draw, ax(0.825), ay(0.665), glyph * 0.030, INK)
+    heart(draw, ax(0.105), ay(0.505), glyph * 0.022, INK_SOFT)
     for fx, fy, r in ((0.115, 0.365, 0.032), (0.885, 0.355, 0.026),
                       (0.735, 0.775, 0.020)):
-        sparkle(draw, width * fx, height * fy, height * r, INK_SOFT,
-                max(2, int(height * 0.009)))
+        sparkle(draw, ax(fx), ay(fy), glyph * r, INK_SOFT,
+                max(2, int(glyph * 0.009)))
 
     resampling = Image.Resampling
     deco_layer = np.asarray(deco.rotate(ANGLE, resample=resampling.BICUBIC,
